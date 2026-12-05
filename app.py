@@ -269,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route == "upload":
             name = unquote(self.headers["X-Filename"])
             suffix = Path(name).suffix.lower()
-            kinds = {".pdf":"pdf", ".png":"image", ".jpg":"image", ".jpeg":"image", ".webp":"image",
+            kinds = {".pdf":"pdf", ".svg":"svg", ".png":"image", ".jpg":"image", ".jpeg":"image", ".webp":"image",
                      ".wav":"audio", ".mp3":"audio", ".m4a":"audio", ".ogg":"audio", ".flac":"audio",
                      ".mp4":"video", ".mov":"video", ".webm":"video"}
             kind = kinds.get(suffix)
@@ -278,6 +278,8 @@ class Handler(BaseHTTPRequestHandler):
             (project / "media").mkdir(parents=True, exist_ok=True)
             token = uuid4().hex
             path = asset(project, token + suffix)
+            if kind == "svg":
+                path = path.with_name(f"{token}.svg-upload")
             created = [path]
             try:
                 with path.open("wb") as output:
@@ -288,7 +290,19 @@ class Handler(BaseHTTPRequestHandler):
                             raise ValueError("Import was interrupted.")
                         output.write(block)
                         remaining -= len(block)
-                if kind == "pdf":
+                if kind == "svg":
+                    image_path = asset(project, f"{token}.png")
+                    created.append(image_path)
+                    try:
+                        with fitz.open(path, filetype="svg") as document:
+                            page = document[0]
+                            scale = 3840 / max(page.rect.width, page.rect.height)
+                            page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).save(image_path)
+                    except (RuntimeError, ValueError, IndexError, ZeroDivisionError) as error:
+                        raise ValueError("Could not render this SVG. Try exporting it again from your notation app.") from error
+                    path.unlink()
+                    self.send_json([{"kind":"image", "score":True, "file":image_path.name, "name":name}])
+                elif kind == "pdf":
                     items = []
                     with fitz.open(path) as document:
                         for index, page in enumerate(document, 1):
