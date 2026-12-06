@@ -172,6 +172,30 @@ function durationOf(item) {
         tag.src = mediaUrl(item.file);
     });
 }
+async function rasterizeScoreSvg(file) {
+    const url = URL.createObjectURL(new Blob([file], {type:"image/svg+xml"}));
+    try {
+        const source = new Image();
+        source.src = url;
+        await source.decode();
+        if (!source.naturalWidth || !source.naturalHeight) throw new Error("Missing SVG dimensions");
+        const scale = 3840 / Math.max(source.naturalWidth, source.naturalHeight);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(source.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(source.naturalHeight * scale));
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#fff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(source, 0, 0, canvas.width, canvas.height);
+        const png = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+        if (!png) throw new Error("Could not encode the rendered page");
+        return png;
+    } catch {
+        throw new Error(`Could not render ${file.name}. Try exporting it again from Dorico.`);
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
 async function importFiles(files) {
     $("import").disabled = true;
     $("new").disabled = true;
@@ -181,10 +205,17 @@ async function importFiles(files) {
         for (const file of files) {
             status(`Importing ${file.name}`);
             try {
+                const svg = /\.svg$/i.test(file.name);
+                const payload = svg ? await rasterizeScoreSvg(file) : file;
+                const uploadName = svg ? file.name.replace(/\.svg$/i, ".png") : file.name;
                 const items = await request(`/upload/${project.id}`, {
-                    method:"POST", headers:{"X-Filename":encodeURIComponent(file.name)}, body:file
+                    method:"POST", headers:{"X-Filename":encodeURIComponent(uploadName)}, body:payload
                 });
                 for (const item of items) {
+                    if (svg) {
+                        item.name = file.name;
+                        item.score = true;
+                    }
                     if (item.kind === "audio" || item.kind === "video") {
                         item.sourceDuration = await durationOf(item);
                         item.duration = item.sourceDuration;
@@ -198,7 +229,12 @@ async function importFiles(files) {
                 }
                 changed();
                 render();
-            } catch (error) { failures.push(error.message); }
+            } catch (error) {
+                const message = error.message === "Failed to fetch"
+                    ? "Could not reach Scorecut’s local server. Restart Scorecut and try again."
+                    : error.message;
+                failures.push(message);
+            }
         }
         if (dirty) await save();
     } finally {
